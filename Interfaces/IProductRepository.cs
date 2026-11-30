@@ -13,7 +13,7 @@ namespace api.Interfaces
         Task<int> CountAsync();
         Task<bool> SaveChangesAsync();
 
-        // ── New: atomic stock operations ──
+        // ── Atomic stock operations ──
         // These do NOT go through the normal EF change-tracking + SaveChangesAsync
         // flow. They execute as a single SQL UPDATE statement immediately, which is
         // what makes TryDecrementStockAsync safe against two concurrent buyers —
@@ -31,5 +31,12 @@ namespace api.Interfaces
         // True if the product appears on any order line, in any status.
         // Used to refuse deleting products that have order history.
         Task<bool> HasOrderHistoryAsync(int productId);
+
+        // Changes stock by `delta` (positive adds, negative removes) in ONE atomic SQL
+        // statement, but only if stock would not drop below zero. Returns false if it would.
+        Task<bool> TryAdjustStockAsync(int productId, int delta);
+
+        // Re-reads the product's current values from the database into the tracked object.
+        Task ReloadAsync(Product product);
     }
 }

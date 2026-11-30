@@ -43,14 +43,17 @@ namespace api.Services
             var product = await _repository.GetByIdAsync(id);
             if (product == null) return null;
 
-            ValidatePriceAndStock(dto.Price, dto.StockQuantity);
+            // [Required] on the nullable DTO properties means a missing price or stock is already
+            // a 400 before this runs, so these always have values here.
+            var newPrice = dto.Price!.Value;
+            var newStock = dto.StockQuantity!.Value;
 
-            product.Price = dto.Price;
+            ValidatePriceAndStock(newPrice, newStock);
 
-            // NOTE: this overwrites stock with whatever the edit form sent, which can undo
-            // stock reserved by orders placed after the admin opened the form. See the
-            // walkthrough: stock should become its own atomic operation.
-            product.StockQuantity = dto.StockQuantity;
+            product.Price = newPrice;
+
+            // Stock is deliberately NOT assigned here. It is handled further down, so an edit
+            // can't overwrite units that orders reserved while the form was open.
             product.BestSeller = dto.BestSeller ?? product.BestSeller;
 
             switch (product.ProductCategory)
@@ -81,7 +84,49 @@ namespace api.Services
             }
 
             ProductValidator.ValidateProductDetails(product);
+
+            // ── Stock ──
+            if (dto.ExpectedStockQuantity.HasValue)
+            {
+                // The form sends the stock it SHOWED when it was opened (Expected) and the
+                // stock the admin wants now (StockQuantity). The difference is what the admin
+                // means to add or remove, and that CHANGE is applied to whatever stock is
+                // right now, atomically. Orders placed while the form was open stay counted.
+                var delta = newStock - dto.ExpectedStockQuantity.Value;
+
+                if (delta != 0 && !await _repository.TryAdjustStockAsync(id, delta))
+                {
+                    // Nothing has been saved yet (the other edits above are still only in
+                    // memory), so the whole update is refused. ConflictException -> 409.
+                    throw new ConflictException(
+                        "Stock changed while you were editing, and this change would take it below zero. Reload the product and try again.");
+                }
+            }
+            else
+            {
+                // Older clients don't send ExpectedStockQuantity, so all we can do is
+                // overwrite, which can undo reservations made while the form was open.
+                // This warning shows up if a client is still doing that.
+                _logger.LogWarning(
+                    "Product {ProductId} was updated without ExpectedStockQuantity: stock was overwritten with {Stock}, " +
+                    "which can undo orders placed while the edit form was open.",
+                    id, newStock);
+
+                product.StockQuantity = newStock;
+            }
+
+            // (If this save fails after a stock adjustment succeeded, the stock change stays.
+            // That is rare, and it is the correct number, so it is not rolled back.)
             await _repository.SaveChangesAsync();
+
+            if (dto.ExpectedStockQuantity.HasValue)
+            {
+                // The stock was changed with a direct SQL update, so the product object still
+                // holds the old number. Refresh it so the response shows the real stock.
+                await _repository.ReloadAsync(product);
+                _logger.LogInformation("Product {ProductId} updated; stock is now {Stock}.", id, product.StockQuantity);
+            }
+
             return product;
         }
 
@@ -102,7 +147,8 @@ namespace api.Services
 
             var cloudinaryId = product.CloudinaryId;
 
-            // Database first, image second. 
+            // Database first, image second. Before, the image was deleted first, so a
+            // failed row delete left a product that still existed with a broken image.
             // Now the worst case is an orphaned image in Cloudinary, which is harmless.
             var deleted = await _repository.DeleteAsync(id);
             if (deleted == null) return null;

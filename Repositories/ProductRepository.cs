@@ -140,6 +140,32 @@ namespace api.Repositories
             return await _context.Set<OrderItem>().AnyAsync(oi => oi.ProductId == productId);
         }
 
+        // Applies a CHANGE to stock instead of overwriting it. One SQL statement:
+        //
+        //   UPDATE Products SET StockQuantity = StockQuantity + @delta
+        //   WHERE Id = @id AND StockQuantity + @delta >= 0
+        //
+        // Because it adds to whatever the stock is RIGHT NOW, units reserved by orders placed
+        // while an admin had the edit form open are kept, instead of being overwritten by the
+        // older number the form was showing. The WHERE clause stops stock going negative;
+        // false means the change would have done that (or the product no longer exists).
+        public async Task<bool> TryAdjustStockAsync(int productId, int delta)
+        {
+            var rowsAffected = await _context.Products
+                .Where(p => p.Id == productId && p.StockQuantity + delta >= 0)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(p => p.StockQuantity, p => p.StockQuantity + delta));
+
+            return rowsAffected == 1;
+        }
+
+        // ExecuteUpdate bypasses the change tracker, so a product loaded earlier in the
+        // request still holds the OLD stock number. This refreshes it from the database.
+        public async Task ReloadAsync(Product product)
+        {
+            await _context.Entry(product).ReloadAsync();
+        }
+
         // Why this isn't just "read stock, check in C#, write stock":
         // That pattern has a race condition — two requests can both read StockQuantity
         // as 1 before either one writes, both pass the "is there enough?" check, and
