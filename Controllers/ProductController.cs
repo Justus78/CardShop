@@ -1,8 +1,10 @@
 ﻿using api.DTOs.Product;
+using api.Extensions;
 using api.Helpers;
 using api.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using System.Security.Claims;
 
 namespace api.Controllers
@@ -24,6 +26,9 @@ namespace api.Controllers
         // request is an HTTP/auth concern, so it is read here and not in the service.
         private string? GetUserId() => User.FindFirstValue(ClaimTypes.NameIdentifier);
 
+        // Public: visitors browse and search before logging in. Limited per IP (shared with
+        // the other public read endpoints) so one visitor can't hammer the search queries.
+        [EnableRateLimiting(RateLimitingExtensions.PublicReadsPolicy)]
         [HttpGet]
         public async Task<IActionResult> GetAll([FromQuery] ProductQueryObject queryObject)
         {
@@ -34,6 +39,7 @@ namespace api.Controllers
             return Ok(result);
         }
 
+        [EnableRateLimiting(RateLimitingExtensions.PublicReadsPolicy)]
         [HttpGet("{id:int}")]
         public async Task<IActionResult> GetProductById([FromRoute] int id)
         {

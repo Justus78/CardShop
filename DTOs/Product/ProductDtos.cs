@@ -117,6 +117,11 @@ namespace api.DTOs.Product
         public CardRarity? Rarity { get; set; }
         public bool? IsFoil { get; set; }
 
+        // Show only products from one set (cards and sealed product). Matches the set's name
+        // exactly, ignoring case: the same text GET api/sets returns, so a set dropdown can
+        // pass its selected value straight through. Accessories have no set.
+        public string? SetName { get; set; }
+
         // Sorting
         public string? SortBy { get; set; } // "name", "price", "category"
         public bool Ascending { get; set; } = true;

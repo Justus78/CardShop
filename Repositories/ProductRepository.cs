@@ -78,6 +78,18 @@ namespace api.Repositories
             if (queryObject.IsFoil.HasValue)
                 query = query.Where(p => p.CardDetails != null && p.CardDetails.IsFoil == queryObject.IsFoil.Value);
 
+            // Set filter. A card's set is on CardDetails and a sealed product's is on
+            // SealedProductDetails; accessories have none. SQL Server's default collation
+            // ignores case, so "star trek" matches "Star Trek".
+            if (!string.IsNullOrWhiteSpace(queryObject.SetName))
+            {
+                var setName = queryObject.SetName.Trim();
+
+                query = query.Where(p =>
+                    (p.CardDetails != null && p.CardDetails.SetName == setName) ||
+                    (p.SealedProductDetails != null && p.SealedProductDetails.SetName == setName));
+            }
+
             /* ---------- Sorting ---------- */
 
             query = queryObject.SortBy?.ToLower() switch
