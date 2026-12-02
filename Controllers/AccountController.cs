@@ -77,7 +77,10 @@ namespace api.Controllers
 
             if (!result.Succeeded)
             {
-                return StatusCode(500, result.Errors);
+                // A taken username or email, or a password that breaks the rules, is the
+                // user's input being rejected, so it is a 400. It used to be a 500, which
+                // is also logged as a server failure.
+                return BadRequest(result.Errors);
             }
 
             return Ok(new

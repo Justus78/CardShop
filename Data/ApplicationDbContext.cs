@@ -8,12 +8,10 @@ namespace CardShop.Data
 {
     public class ApplicationDbContext : IdentityDbContext<ApplicationUser>
     {
-        private readonly IConfiguration _config;
 
-        public ApplicationDbContext(DbContextOptions<ApplicationDbContext> options, IConfiguration config)
+        public ApplicationDbContext(DbContextOptions<ApplicationDbContext> options)
             : base(options)
         {
-            _config = config;
         }
 
         public DbSet<Product> Products { get; set; }
@@ -35,6 +33,9 @@ namespace CardShop.Data
 
             // ---------------------------------------
             // Seed Roles with FIXED IDs
+            // (Fixed values with no secrets in them, so HasData is fine here. The admin
+            // USER is no longer seeded here: it was built from a configuration password
+            // hashed with a random salt, which made the model different on every build.)
             // ---------------------------------------
             const string ADMIN_ROLE_ID = "role-admin-001";
             const string USER_ROLE_ID = "role-user-001";
@@ -56,37 +57,6 @@ namespace CardShop.Data
             modelBuilder.Entity<IdentityRole>().HasData(adminRole, userRole);
 
             // ---------------------------------------
-            // Seed Admin User
-            // ---------------------------------------
-            const string ADMIN_USER_ID = "admin-user-110022554411";
-
-            var hasher = new PasswordHasher<ApplicationUser>();
-            var adminUser = new ApplicationUser
-            {
-                Id = ADMIN_USER_ID,
-                UserName = _config["AdminUser:Username"],
-                NormalizedUserName = _config["AdminUser:Username"].ToUpper(),
-                Email = "Stars787878@aol.com",
-                NormalizedEmail = "STARS787878@AOL.COM",
-                EmailConfirmed = true
-            };
-
-            adminUser.PasswordHash = hasher.HashPassword(adminUser, _config["AdminUser:Password"]);
-
-            modelBuilder.Entity<ApplicationUser>().HasData(adminUser);
-
-            // ---------------------------------------
-            // Seed Admin User → Admin Role Link
-            // ---------------------------------------
-            modelBuilder.Entity<IdentityUserRole<string>>().HasData(
-                new IdentityUserRole<string>
-                {
-                    UserId = ADMIN_USER_ID,
-                    RoleId = ADMIN_ROLE_ID
-                }
-            );
-
-            // ---------------------------------------
             // Relationships
             // ---------------------------------------
             modelBuilder.Entity<ApplicationUser>()
@@ -94,10 +64,15 @@ namespace CardShop.Data
                 .WithOne(ci => ci.User)
                 .HasForeignKey(ci => ci.UserId);
 
+            // RESTRICT: a user who has orders cannot be deleted. Before, EF's default was to
+            // cascade, which would have silently deleted a customer's whole order history
+            // (financial records) along with the account. Account deletion will need to
+            // anonymize the user instead of deleting the row.
             modelBuilder.Entity<ApplicationUser>()
                 .HasMany(u => u.Orders)
                 .WithOne(o => o.User)
-                .HasForeignKey(o => o.UserId);
+                .HasForeignKey(o => o.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
 
 
 
@@ -139,10 +114,15 @@ namespace CardShop.Data
                 .WithOne(ci => ci.Product)
                 .HasForeignKey(ci => ci.ProductId);
 
+            // RESTRICT: a product that appears on any order line cannot be deleted. Before, the
+            // default cascade would have deleted those lines from past orders. The application
+            // already refuses with a 409 (ProductService.DeleteAsync); this makes the DATABASE
+            // refuse too, so no other code path can erase order history.
             modelBuilder.Entity<Product>()
                 .HasMany(p => p.OrderItems)
                 .WithOne(oi => oi.Product)
-                .HasForeignKey(oi => oi.ProductId);
+                .HasForeignKey(oi => oi.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
 
             modelBuilder.Entity<Product>()
                 .HasOne(p => p.CardDetails)
@@ -169,7 +149,7 @@ namespace CardShop.Data
                 .WithOne(oi => oi.Order)
                 .HasForeignKey(oi => oi.OrderId);
 
-            
+
 
             // ---------------------------------------
             // Indexes & Constraints
@@ -182,11 +162,60 @@ namespace CardShop.Data
                 .HasIndex(ci => new { ci.UserId, ci.ProductId })
                 .IsUnique();
 
+            // Browsing by set. SQL Server cannot index nvarchar(max), which is what a string
+            // column is by default, so each indexed text column gets a maximum length.
+            modelBuilder.Entity<CardDetail>(e =>
+            {
+                e.Property(cd => cd.SetName).HasMaxLength(200);
+                e.HasIndex(cd => cd.SetName);
+            });
+
+            modelBuilder.Entity<SealedProductDetail>(e =>
+            {
+                e.Property(sd => sd.SetName).HasMaxLength(200);
+                e.HasIndex(sd => sd.SetName);
+            });
+
+            // The main product-list filters and sort (category, price).
+            modelBuilder.Entity<Product>()
+                .HasIndex(p => new { p.ProductCategory, p.Price });
+
+            // One row per Scryfall set code. This is what stops two simultaneous syncs
+            // from inserting duplicates (the in-process lock only covers one server).
+            modelBuilder.Entity<Set>(e =>
+            {
+                e.Property(s => s.Code).HasMaxLength(20);
+                e.HasIndex(s => s.Code).IsUnique();
+            });
+
+            modelBuilder.Entity<Order>(e =>
+            {
+                // The Stripe webhook looks orders up by PaymentIntentId, and each PaymentIntent
+                // belongs to exactly one order. On SQL Server, EF makes a unique index on a
+                // nullable column ignore NULLs, so orders without a PaymentIntent are fine.
+                e.Property(o => o.PaymentIntentId).HasMaxLength(255);
+                e.HasIndex(o => o.PaymentIntentId).IsUnique();
+
+                // The expiration sweep: "Pending orders older than X".
+                e.HasIndex(o => new { o.Status, o.CreatedDate });
+
+                // "How many unpaid orders does this user have" and "this user's orders".
+                e.HasIndex(o => new { o.UserId, o.Status });
+            });
+
             // ---------------------------------------
             // Decimal precision
             // ---------------------------------------
             modelBuilder.Entity<Product>()
                 .Property(p => p.Price)
+                .HasColumnType("decimal(18,2)");
+
+            modelBuilder.Entity<Order>()
+                .Property(o => o.TotalAmount)
+                .HasColumnType("decimal(18,2)");
+
+            modelBuilder.Entity<OrderItem>()
+                .Property(oi => oi.UnitPrice)
                 .HasColumnType("decimal(18,2)");
 
             //modelBuilder.Entity<TradeInItem>()

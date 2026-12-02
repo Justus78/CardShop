@@ -18,6 +18,7 @@ using Microsoft.OpenApi.Models;
 using Stripe;
 using System.Security.Claims;
 using api.Extensions;
+using api.Seeding;
 using Azure.Monitor.OpenTelemetry.AspNetCore; // NEW: requires the NuGet package, see walkthrough
 
 var builder = WebApplication.CreateBuilder(args);
@@ -96,6 +97,11 @@ builder.Services.AddIdentity<ApplicationUser, IdentityRole>(options =>
     options.Password.RequireUppercase = true;
     options.Password.RequiredLength = 10;
     options.SignIn.RequireConfirmedEmail = true; // make sure user confirms email before logging in
+
+    // Without this, Identity does not check for a duplicate email. The unique index on Email
+    // then rejects the insert with a database exception, which the user sees as a 500.
+    // With it, registering an existing email is an ordinary validation error.
+    options.User.RequireUniqueEmail = true;
 })
 .AddEntityFrameworkStores<ApplicationDbContext>()
 .AddDefaultTokenProviders();
@@ -206,6 +212,9 @@ builder.Services.AddCors(options =>
 });
 
 var app = builder.Build();
+
+// Creates the first admin account if none exists (see AdminSeeder). Safe on every start.
+await AdminSeeder.SeedAsync(app.Services);
 
 // NEW: must be FIRST. It rewrites the visitor's IP from the X-Forwarded-For header,
 // and everything below (the rate limiter, logging) should see the corrected value.
