@@ -56,6 +56,19 @@ namespace api.Middleware
                 _logger.LogWarning(apiEx, "Handled API exception: {Message}", apiEx.Message);
                 await WriteErrorResponseAsync(context, apiEx.StatusCode, apiEx.Message, apiEx);
             }
+            catch (BadHttpRequestException badRequest)
+            {
+                // The server itself rejected the request: a body over the size limit (413), a
+                // malformed request (400), or a read timeout (408). The caller's request was at
+                // fault, so this is a warning with the right status code, not a 500 error.
+                _logger.LogWarning(badRequest, "Request rejected by the server: {Message}", badRequest.Message);
+                await WriteErrorResponseAsync(context, badRequest.StatusCode, "The request could not be processed.", badRequest);
+            }
+            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+            {
+                // The client closed the connection (closed the tab, lost signal) before the
+                // response was ready. There is nobody to answer and nothing went wrong.
+            }
             catch (Exception ex)
             {
                 // Anything else: a NullReferenceException, a DB connection failure,

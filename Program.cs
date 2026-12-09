@@ -9,7 +9,9 @@ using api.BackgroundServices;
 using CardShop.Data;
 using CardShop.Models;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.HttpOverrides; // NEW: for ForwardedHeaders
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -18,6 +20,7 @@ using Microsoft.OpenApi.Models;
 using Stripe;
 using System.Security.Claims;
 using api.Extensions;
+using api.HealthChecks;
 using api.Seeding;
 using Azure.Monitor.OpenTelemetry.AspNetCore; // NEW: requires the NuGet package, see walkthrough
 
@@ -33,7 +36,14 @@ if (!string.IsNullOrEmpty(builder.Configuration["APPLICATIONINSIGHTS_CONNECTION_
 }
 
 
-builder.Services.AddControllers();
+builder.Services.AddControllers(options =>
+{
+    // No request body may exceed 1 MB. Without a limit, ASP.NET accepts up to about 30 MB
+    // on every endpoint, including login and registration. An action that really needs more
+    // (a future photo upload) can raise its own limit with [RequestSizeLimit(...)].
+    // The fully qualified name is used because Program.cs doesn't import Microsoft.AspNetCore.Mvc.
+    options.Filters.Add(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(1_048_576));
+});
 // Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(option =>
@@ -169,6 +179,11 @@ builder.Services.AddAuthentication(options =>
 
 builder.Services.AddMemoryCache(); // used by SetService to cache the public set list
 
+// Health checks. The database check is tagged "ready" so the plain /health endpoint can
+// stay independent of the database (see the mapping near the end of this file).
+builder.Services.AddHealthChecks()
+    .AddCheck<DatabaseHealthCheck>("database", tags: new[] { "ready" });
+
 builder.Services.AddHostedService<OrderExpirationBackgroundService>();
 
 // configuration for stripe
@@ -200,11 +215,37 @@ builder.Services.AddHttpClient<ISetService, SetService>(client =>
 
 
 
+// The browser origins allowed to call this API come from configuration (Cors:AllowedOrigins),
+// so production uses your real site instead of localhost. In Azure, set them as
+//   Cors__AllowedOrigins__0 = https://yourdomain.com
+//   Cors__AllowedOrigins__1 = https://www.yourdomain.com   (if you use it)
+// Origins have no trailing slash. A trailing one is removed here.
+var allowedOrigins = (builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? Array.Empty<string>())
+    .Where(o => !string.IsNullOrWhiteSpace(o))
+    .Select(o => o.Trim().TrimEnd('/'))
+    .ToArray();
+
+if (allowedOrigins.Length == 0)
+{
+    if (builder.Environment.IsDevelopment())
+    {
+        allowedOrigins = new[] { "http://localhost:5173" };
+    }
+    else
+    {
+        // Fail at startup with a clear message. A missing setting would otherwise show up
+        // as a frontend that "can't reach the API", with nothing pointing to the cause.
+        throw new InvalidOperationException(
+            "Cors:AllowedOrigins is not configured. Set the app setting Cors__AllowedOrigins__0 to your site's address, " +
+            "for example https://yourdomain.com.");
+    }
+}
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowFrontend", policy =>
     {
-        policy.WithOrigins("http://localhost:5173") // update if using another port
+        policy.WithOrigins(allowedOrigins) // exact origins only, never "*" together with cookies
               .AllowAnyHeader()
               .AllowAnyMethod()
               .AllowCredentials(); // Required for cookies
@@ -219,6 +260,23 @@ await AdminSeeder.SeedAsync(app.Services);
 // NEW: must be FIRST. It rewrites the visitor's IP from the X-Forwarded-For header,
 // and everything below (the rate limiter, logging) should see the corrected value.
 app.UseForwardedHeaders();
+
+// HSTS tells browsers to use HTTPS only for this host from now on. It is skipped in
+// development, because it would stick to localhost in your browser.
+if (!app.Environment.IsDevelopment())
+{
+    app.UseHsts();
+}
+
+// Basic security headers on every response. nosniff stops browsers guessing a response's
+// content type; the others stop the API being embedded in a page or leaking URLs.
+app.Use(async (context, next) =>
+{
+    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    context.Response.Headers["X-Frame-Options"] = "DENY";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    await next();
+});
 
 app.UseExceptionHandling();
 
@@ -237,6 +295,18 @@ app.UseRateLimiter(); // after authentication so per-user limits (order creation
 app.UseAuthorization();
 
 app.MapControllers();
+
+// /health is a LIVENESS check: it runs no checks, so it answers Healthy whenever the app is
+// responding. Point Azure's health probe here. It deliberately doesn't touch the database,
+// because a database outage would then mark every instance unhealthy and could restart or
+// remove perfectly working app servers.
+// /health/ready also checks the database, for you to look at (or to alert on).
+// Both are rate limited like the other public endpoints, since anyone can call them.
+app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false })
+    .RequireRateLimiting(RateLimitingExtensions.PublicReadsPolicy);
+
+app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") })
+    .RequireRateLimiting(RateLimitingExtensions.PublicReadsPolicy);
 
 
 app.Run();

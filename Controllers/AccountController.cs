@@ -13,25 +13,36 @@ namespace api.Controllers
     {
         private readonly IUserAccountService _userAccountService;
         private readonly IWebHostEnvironment _env;
+        private readonly IConfiguration _config;
 
-        public AccountController(IUserAccountService userAccountService, IWebHostEnvironment env)
+        public AccountController(IUserAccountService userAccountService, IWebHostEnvironment env, IConfiguration config)
         {
             _userAccountService = userAccountService;
             _env = env;
+            _config = config;
         }
 
         // One place that defines the auth cookie's flags. Login and Logout must use
         // IDENTICAL flags (except Expires) or the browser won't delete the cookie.
-        // Secure + SameSite=None is what a cross-site frontend needs. See the
-        // SameSite note in the walkthrough: if your frontend and API share a
-        // registrable domain, Lax is safer.
-        private static CookieOptions BuildAuthCookieOptions(DateTimeOffset? expires = null)
+        //
+        // SameSite comes from configuration (Auth:CookieSameSite):
+        //   "None" for local development, where the frontend (http://localhost:5173) and the
+        //          API (https://localhost:7286) count as different sites to the browser.
+        //   "Lax"  for production, with the frontend and API on the same site (for example
+        //          yourdomain.com and api.yourdomain.com). Lax stops the browser sending the
+        //          cookie on cross-site POSTs, which closes the CSRF hole that None leaves open.
+        // A missing or unrecognized value falls back to Lax, the safer choice.
+        private CookieOptions BuildAuthCookieOptions(DateTimeOffset? expires = null)
         {
+            var sameSite = Enum.TryParse<SameSiteMode>(_config["Auth:CookieSameSite"], ignoreCase: true, out var parsed)
+                ? parsed
+                : SameSiteMode.Lax;
+
             return new CookieOptions
             {
                 HttpOnly = true,
                 Secure = true,
-                SameSite = SameSiteMode.None,
+                SameSite = sameSite,
                 Expires = expires
             };
         }
