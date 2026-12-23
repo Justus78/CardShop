@@ -8,7 +8,9 @@ namespace CardShop.Data
 {
     public class ApplicationDbContext : IdentityDbContext<ApplicationUser>
     {
-
+        // IConfiguration used to be injected here only to read the admin user's name and
+        // password for HasData. That seeding now lives in AdminSeeder (see Seeding/), so
+        // the context no longer needs it.
         public ApplicationDbContext(DbContextOptions<ApplicationDbContext> options)
             : base(options)
         {
@@ -44,14 +46,19 @@ namespace CardShop.Data
             {
                 Id = ADMIN_ROLE_ID,
                 Name = "Admin",
-                NormalizedName = "ADMIN"
+                NormalizedName = "ADMIN",
+
+                // FIXED on purpose. In .NET 10 a new IdentityRole gets a random ConcurrencyStamp,
+                // which would make the seed data (and so the model) different on every build.
+                ConcurrencyStamp = "5b9f2c1e-7a34-4d86-9c0b-0d1e2f3a4b01"
             };
 
             var userRole = new IdentityRole
             {
                 Id = USER_ROLE_ID,
                 Name = "User",
-                NormalizedName = "USER"
+                NormalizedName = "USER",
+                ConcurrencyStamp = "8e3a6d40-1c52-4f97-b2a8-6c7d8e9f0a02" // fixed, see the Admin role above
             };
 
             modelBuilder.Entity<IdentityRole>().HasData(adminRole, userRole);

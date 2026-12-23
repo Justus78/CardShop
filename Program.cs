@@ -92,7 +92,7 @@ builder.Services.AddDbContext<ApplicationDbContext>(options =>
                 errorNumbersToAdd: null); // Retry on default transient errors
         });
 
-    options.ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning));
+    //options.ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning));
 });
 
 // add services for the connection string with Cloudinary
@@ -129,7 +129,7 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 
     // By default the middleware only trusts these headers from the same machine.
     // Azure's proxy addresses aren't fixed, so we accept them from Azure's side.
-    options.KnownNetworks.Clear();
+    options.KnownIPNetworks.Clear();  
     options.KnownProxies.Clear();
 
     // ForwardLimit stays at its default of 1: only the LAST entry in X-Forwarded-For
