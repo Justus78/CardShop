@@ -23,6 +23,29 @@ namespace api.Extensions
             {
                 options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
 
+                // CATCH-ALL: every request, on every endpoint (cart, orders, admin, account...),
+                // counts against 300 per minute per IP. The specific policies below are
+                // stricter and apply IN ADDITION on the endpoints that carry them.
+                // Stripe's webhook is exempt: it comes from Stripe's servers (shared IPs),
+                // it is protected by its signature check, and a 429 would make Stripe retry.
+                options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
+                {
+                    if (context.Request.Path.StartsWithSegments("/api/stripewebhook", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return RateLimitPartition.GetNoLimiter("stripe-webhook");
+                    }
+
+                    return RateLimitPartition.GetSlidingWindowLimiter(
+                        partitionKey: GetClientKey(context),
+                        factory: _ => new SlidingWindowRateLimiterOptions
+                        {
+                            PermitLimit = 300,
+                            Window = TimeSpan.FromMinutes(1),
+                            SegmentsPerWindow = 6,
+                            QueueLimit = 0
+                        });
+                });
+
                 // Login, verify-email, reset-password: 10 requests per minute per IP.
                 // Generous for a real person mistyping a password, far too slow for a
                 // password-guessing script. (Account lockout, in LoginAsync, covers

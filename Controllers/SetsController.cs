@@ -40,16 +40,38 @@ namespace api.Controllers
         }
 
         // PUBLIC: visitors browse and filter by set before they log in. [AllowAnonymous]
-        // overrides the class-level Admin requirement for this one action. The list is
-        // cached in SetService, so anonymous traffic doesn't hit the database each time,
-        // and limited to 120 requests per minute per IP.
+        // overrides the class-level Admin requirement. Fast path, in order:
+        //  1. the list is cached in memory (SetService) and already slimmed down;
+        //  2. the response is compressed (Program.cs), roughly 10x smaller on the wire;
+        //  3. browsers keep a copy for 5 minutes (Cache-Control) without asking at all;
+        //  4. after that they ask "has it changed?" with If-None-Match, and get an empty
+        //     304 response if the ETag still matches.
         [AllowAnonymous]
         [EnableRateLimiting(RateLimitingExtensions.PublicReadsPolicy)]
         [HttpGet]
         public async Task<IActionResult> GetSets()
+            => CachedList(await _setService.GetAllAsync(), maxAgeSeconds: 300);
+
+        // Same, but only sets that have in-stock products: the one to use for a
+        // customer-facing "filter by set" dropdown.
+        [AllowAnonymous]
+        [EnableRateLimiting(RateLimitingExtensions.PublicReadsPolicy)]
+        [HttpGet("available")]
+        public async Task<IActionResult> GetAvailableSets()
+            => CachedList(await _setService.GetAvailableAsync(), maxAgeSeconds: 60);
+
+        private IActionResult CachedList(SetList list, int maxAgeSeconds)
         {
-            var sets = await _setService.GetAllAsync();
-            return Ok(sets);
+            // "public" is safe: this data is identical for everyone and contains nothing private.
+            Response.Headers.CacheControl = $"public, max-age={maxAgeSeconds}";
+            Response.Headers.ETag = list.ETag;
+
+            if (Request.Headers.IfNoneMatch.Contains(list.ETag))
+            {
+                return StatusCode(StatusCodes.Status304NotModified);
+            }
+
+            return Ok(list.Items);
         }
     }
 

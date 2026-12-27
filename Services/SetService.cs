@@ -4,6 +4,8 @@ using api.Models;
 using CardShop.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace api.Services
@@ -12,8 +14,19 @@ namespace api.Services
     public interface ISetService
     {
         Task SyncSetsAsync();
-        Task<List<Set>> GetAllAsync();
+
+        // The FULL Scryfall set list (admin use) and only the sets that have products
+        // (customer use). Each comes with an ETag so browsers can skip re-downloading.
+        Task<SetList> GetAllAsync();
+        Task<SetList> GetAvailableAsync();
     }
+
+    // A cached list of sets plus a fingerprint of its content, used as the HTTP ETag.
+    // Only the fields the front end needs to show a set. The full entity (and any
+    // extra columns) stays on the server, which keeps the JSON small.
+    public record SetSummary(int Id, string? Code, string? Name, string? IconUrl, DateTime? ReleasedAt);
+
+    public record SetList(List<SetSummary> Items, string ETag);
 
     public class SetService : ISetService
     {
@@ -29,6 +42,10 @@ namespace api.Services
         // visitors but only changes when an admin runs a sync.
         private const string SetsCacheKey = "sets:all";
         private static readonly TimeSpan SetsCacheDuration = TimeSpan.FromMinutes(10);
+
+        // The list of sets that have products. Kept short on purpose (see GetAvailableAsync).
+        private const string AvailableSetsCacheKey = "sets:available";
+        private static readonly TimeSpan AvailableSetsCacheDuration = TimeSpan.FromSeconds(60);
 
         private readonly HttpClient _httpClient;
         private readonly ApplicationDbContext _context;
@@ -115,6 +132,7 @@ namespace api.Services
                 // Drop the cached list so the next visitor sees the new data straight away
                 // instead of waiting for the cache to expire.
                 _cache.Remove(SetsCacheKey);
+                _cache.Remove(AvailableSetsCacheKey); // also built from the Sets table
 
                 _logger.LogInformation(
                     "Scryfall set sync finished: {Added} added, {Updated} updated, {Total} sets received.",
@@ -126,27 +144,53 @@ namespace api.Services
             }
         }
 
-        // This is read by anonymous visitors on every page, so it is cached for a few
-        // minutes. AsNoTracking: the sets are only displayed, never modified, which also
-        // makes it safe to share one cached list between requests.
-        // (Each server instance keeps its own cache, so on several servers a sync can take
-        // up to the cache duration to show everywhere.)
-        public async Task<List<Set>> GetAllAsync()
+        // Read by anonymous visitors on every page, so it is cached in memory. The list is
+        // projected to a slim shape (SetSummary) and its ETag is computed ONCE, when the
+        // list is built, not on every request.
+        public Task<SetList> GetAllAsync() =>
+            GetOrBuildAsync(SetsCacheKey, SetsCacheDuration, () => _context.Sets.AsNoTracking());
+
+        // Only the sets that have at least one in-stock product. This is the list a
+        // customer-facing filter should use: it is usually a few dozen sets, not ~1000.
+        // Cached for a short time because stock changes as orders come in.
+        public Task<SetList> GetAvailableAsync() =>
+            GetOrBuildAsync(AvailableSetsCacheKey, AvailableSetsCacheDuration, () =>
+            {
+                var cardSets = _context.Products
+                    .Where(p => p.StockQuantity > 0 && p.CardDetails != null)
+                    .Select(p => p.CardDetails!.SetName);
+
+                var sealedSets = _context.Products
+                    .Where(p => p.StockQuantity > 0 && p.SealedProductDetails != null)
+                    .Select(p => p.SealedProductDetails!.SetName);
+
+                var names = cardSets.Union(sealedSets);
+
+                return _context.Sets.AsNoTracking().Where(s => names.Contains(s.Name));
+            });
+
+        private async Task<SetList> GetOrBuildAsync(string cacheKey, TimeSpan duration, Func<IQueryable<Set>> buildQuery)
         {
-            if (_cache.TryGetValue(SetsCacheKey, out List<Set>? cached) && cached != null)
+            if (_cache.TryGetValue(cacheKey, out SetList? cached) && cached != null)
             {
                 return cached;
             }
 
-            var sets = await _context.Sets
-                .AsNoTracking()
+            // Select(...) makes SQL return only these 5 columns.
+            var items = await buildQuery()
                 .OrderByDescending(s => s.ReleasedAt)
+                .Select(s => new SetSummary(s.Id, s.Code, s.Name, s.IconUrl, s.ReleasedAt))
                 .ToListAsync();
 
-            _cache.Set(SetsCacheKey, sets, SetsCacheDuration);
+            // The ETag is a fingerprint of the content: it changes only when the data does.
+            var json = JsonSerializer.SerializeToUtf8Bytes(items);
+            var etag = "\"" + Convert.ToHexString(SHA256.HashData(json))[..32] + "\"";
 
-            _logger.LogInformation("Set list loaded from the database and cached ({Count} sets).", sets.Count);
-            return sets;
+            var result = new SetList(items, etag);
+            _cache.Set(cacheKey, result, duration);
+
+            _logger.LogInformation("Set list '{CacheKey}' loaded from the database and cached ({Count} sets).", cacheKey, items.Count);
+            return result;
         }
 
         // Calls Scryfall and turns every way it can fail into one clear 502, with the

@@ -10,7 +10,7 @@ using CardShop.Data;
 using CardShop.Models;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
-using Microsoft.AspNetCore.HttpOverrides; // NEW: for ForwardedHeaders
+using Microsoft.AspNetCore.HttpOverrides; 
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -178,6 +178,12 @@ builder.Services.AddAuthentication(options =>
 });
 
 builder.Services.AddMemoryCache(); // used by SetService to cache the public set list
+builder.Services.AddResponseCompression(o =>
+{
+    o.EnableForHttps = true;
+    o.Providers.Add<Microsoft.AspNetCore.ResponseCompression.BrotliCompressionProvider>();
+    o.Providers.Add<Microsoft.AspNetCore.ResponseCompression.GzipCompressionProvider>();
+});
 
 // Health checks. The database check is tagged "ready" so the plain /health endpoint can
 // stay independent of the database (see the mapping near the end of this file).
@@ -260,6 +266,8 @@ await AdminSeeder.SeedAsync(app.Services);
 // NEW: must be FIRST. It rewrites the visitor's IP from the X-Forwarded-For header,
 // and everything below (the rate limiter, logging) should see the corrected value.
 app.UseForwardedHeaders();
+
+app.UseResponseCompression();
 
 // HSTS tells browsers to use HTTPS only for this host from now on. It is skipped in
 // development, because it would stick to localhost in your browser.
