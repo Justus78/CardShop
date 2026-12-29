@@ -1,28 +1,29 @@
+using api.Auth;
+using api.BackgroundServices;
+using api.Extensions;
+using api.HealthChecks;
 using api.Helpers;
 using api.Interfaces;
 using api.Middleware;
 using api.Models;
 using api.Repositories;
+using api.Seeding;
 using api.Services;
 using api.UnitOfWork;
-using api.BackgroundServices;
+using Azure.Monitor.OpenTelemetry.AspNetCore; // NEW: requires the NuGet package, see walkthrough
 using CardShop.Data;
 using CardShop.Models;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.HttpOverrides; 
-using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using Stripe;
 using System.Security.Claims;
-using api.Extensions;
-using api.HealthChecks;
-using api.Seeding;
-using Azure.Monitor.OpenTelemetry.AspNetCore; // NEW: requires the NuGet package, see walkthrough
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -159,7 +160,8 @@ builder.Services.AddAuthentication(options =>
             System.Text.Encoding.UTF8.GetBytes(builder.Configuration["JWT:SigningKey"])
         ),
 
-        RoleClaimType = ClaimTypes.Role
+        RoleClaimType = ClaimTypes.Role,
+        ClockSkew = TimeSpan.FromSeconds(30)
     };
 
     // Read token from HTTP-only cookie named "access_token"
@@ -167,12 +169,36 @@ builder.Services.AddAuthentication(options =>
     {
         OnMessageReceived = context =>
         {
-            var token = context.Request.Cookies["access_token"];
+            var token = context.Request.Cookies[AuthSession.AccessCookieName];
             if (!string.IsNullOrEmpty(token))
             {
                 context.Token = token;
             }
             return Task.CompletedTask;
+        },
+
+        OnTokenValidated = async context =>
+        {
+            var services = context.HttpContext.RequestServices;
+            var principal = context.Principal;
+
+            var userId = principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+            var stamp = principal?.FindFirstValue(AuthSession.SecurityStampClaim);
+
+            if (userId == null || stamp == null)
+            {
+                context.Fail("Token is missing required claims.");
+                return;
+            }
+
+            var userManager = services.GetRequiredService<UserManager<ApplicationUser>>();
+            var user = await userManager.FindByIdAsync(userId);
+
+            if (user == null || user.SecurityStamp != stamp || await userManager.IsLockedOutAsync(user))
+            {
+                context.Fail("Session is no longer valid.");
+                return;
+            }
         }
     };
 });
@@ -209,6 +235,7 @@ builder.Services.AddScoped<IAdminService, AdminRepository>();
 builder.Services.AddScoped<IEmailService, EmailService>();
 builder.Services.AddScoped<IUserAccountService, UserAccountService>();
 builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
+builder.Services.AddScoped<IRefreshTokenService, RefreshTokenService>();
 //builder.Services.AddScoped<ITradeInService, TradeInService>();
 //builder.Services.AddScoped<IAdminTradeInService, AdminTradeInService>();
 

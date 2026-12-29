@@ -1,4 +1,5 @@
-﻿using api.Interfaces;
+﻿using api.Auth;
+using api.Interfaces;
 using CardShop.Models;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.IdentityModel.Tokens;
@@ -18,23 +19,30 @@ namespace api.Services
         {
             _userManager = userManager;
             _config = config;
-            _key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_config["JWT:SigningKey"]));
+            _key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_config["JWT:SigningKey"]!));
         }
+
         public async Task<string> CreateToken(ApplicationUser user)
         {
+            var now = DateTime.UtcNow; // UTC: tokens must not depend on the server's time zone
+
             var claims = new List<Claim>
             {
-                new Claim(JwtRegisteredClaimNames.Email, user.Email),
-                new Claim(JwtRegisteredClaimNames.GivenName, user.UserName),
+                new Claim(JwtRegisteredClaimNames.Email, user.Email!),
+                new Claim(JwtRegisteredClaimNames.GivenName, user.UserName!),
                 new Claim(ClaimTypes.NameIdentifier, user.Id),
+
+                // Ties this token to the user's current SecurityStamp. When the stamp changes
+                // (password reset, role change, logout) every token carrying the old one stops
+                // working, which is the "revoke all my sessions" switch.
+                new Claim(AuthSession.SecurityStampClaim, user.SecurityStamp ?? string.Empty),
 
             };
 
-            var roles = await _userManager.GetRolesAsync(user); // get the roles from the user
-
+            var roles = await _userManager.GetRolesAsync(user); // roles are re-read from the database every time a token is issued, including on refresh
             foreach (var role in roles)
             {
-                claims.Add(new Claim(ClaimTypes.Role, role)); // add the roles as claims to the token
+                claims.Add(new Claim(ClaimTypes.Role, role));
             }
 
             var cred = new SigningCredentials(_key, SecurityAlgorithms.HmacSha512Signature);
@@ -42,18 +50,18 @@ namespace api.Services
             var tokenDescriptor = new SecurityTokenDescriptor
             {
                 Subject = new ClaimsIdentity(claims),
-                Expires = DateTime.Now.AddDays(7),
+                IssuedAt = now,
+                NotBefore = now,
+                Expires = now.Add(AuthSession.GetAccessTokenLifetime(_config)),
                 SigningCredentials = cred,
                 Issuer = _config["JWT:Issuer"],
                 Audience = _config["JWT:Audience"]
-
             };
 
             var tokenHandler = new JwtSecurityTokenHandler();
-
             var token = tokenHandler.CreateToken(tokenDescriptor);
 
             return tokenHandler.WriteToken(token);
-        } // end create token
-    } // end class
-} // end namespace
+        }
+    }
+}

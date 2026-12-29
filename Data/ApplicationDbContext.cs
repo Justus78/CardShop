@@ -21,6 +21,7 @@ namespace CardShop.Data
         public DbSet<Order> Orders { get; set; }
         public DbSet<OrderItem> OrderItems { get; set; }
         public DbSet<Set> Sets { get; set; }
+        public DbSet<RefreshToken> RefreshTokens { get; set; }
 
         //public DbSet<StoreCredit> StoreCredits { get; set; }
         //public DbSet<StoreCreditTransaction> StoreCreditTransactions { get; set; }
@@ -157,6 +158,21 @@ namespace CardShop.Data
                 .HasForeignKey(oi => oi.OrderId);
 
 
+
+            // ---------------------------------------
+            // Refresh tokens: looked up by hash on every refresh, and revoked by family or user.
+            // ---------------------------------------
+            modelBuilder.Entity<RefreshToken>(e =>
+            {
+                e.Property(r => r.TokenHash).HasMaxLength(64);
+                e.Property(r => r.SecurityStamp).HasMaxLength(200);
+                e.HasIndex(r => r.TokenHash).IsUnique();
+                e.HasIndex(r => r.FamilyId);
+                e.HasIndex(r => new { r.UserId, r.ExpiresAt });
+
+                // Deleting a user removes their refresh tokens with them.
+                e.HasOne<ApplicationUser>().WithMany().HasForeignKey(r => r.UserId).OnDelete(DeleteBehavior.Cascade);
+            });
 
             // ---------------------------------------
             // Indexes & Constraints

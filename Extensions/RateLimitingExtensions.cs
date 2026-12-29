@@ -16,6 +16,7 @@ namespace api.Extensions
         public const string EmailSendingPolicy = "email-sending";
         public const string OrderCreationPolicy = "order-creation";
         public const string PublicReadsPolicy = "public-reads";
+        public const string RefreshPolicy = "token-refresh";
 
         public static IServiceCollection AddAuthRateLimiting(this IServiceCollection services)
         {
@@ -62,6 +63,21 @@ namespace api.Extensions
                             Window = TimeSpan.FromMinutes(1),
                             SegmentsPerWindow = 4,
                             QueueLimit = 0 // reject immediately instead of queueing
+                        }));
+
+                // Token refresh: 30 per minute per IP. Every logged-in browser refreshes about
+                // every 15 minutes, so this is generous even for many people behind one office
+                // or school IP, while still stopping a script from guessing refresh tokens
+                // (which are 512 bits of randomness, so guessing is hopeless anyway).
+                options.AddPolicy(RefreshPolicy, context =>
+                    RateLimitPartition.GetSlidingWindowLimiter(
+                        partitionKey: GetClientKey(context),
+                        factory: _ => new SlidingWindowRateLimiterOptions
+                        {
+                            PermitLimit = 30,
+                            Window = TimeSpan.FromMinutes(1),
+                            SegmentsPerWindow = 6,
+                            QueueLimit = 0
                         }));
 
                 // Register, forgot-password, send-verification: 5 per 15 minutes per IP.

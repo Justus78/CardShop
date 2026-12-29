@@ -1,5 +1,18 @@
 ﻿namespace api.DTOs.Account
 {
+    // ─────────────────────────────────────────────────────────────
+    // Why these exist:
+    // Your other services (CartRepository etc.) got away with returning
+    // plain bool/null because there was only ever one reason to fail.
+    // Login has THREE distinct outcomes the controller needs to tell apart
+    // (bad credentials / unverified email / success), and a bare bool
+    // can't carry that. Rather than throwing exceptions for control flow
+    // (expensive, and makes "wrong password" look like a bug instead of
+    // a normal outcome), we return one of these small "result" objects.
+    // The service decides WHAT happened; the controller decides WHAT
+    // HTTP STATUS + JSON SHAPE to send back for it. Neither layer has to
+    // know the other's job.
+    // ─────────────────────────────────────────────────────────────
 
     public class AuthResult
     {
@@ -13,17 +26,20 @@
 
         // Everything below is only populated on success.
         public string? Token { get; set; }
+        public string? RefreshToken { get; set; }
         public string? UserName { get; set; }
         public string? Email { get; set; }
 
         // Small factory helpers so the service doesn't have to write
         // "new AuthResult { Succeeded = false, ... }" over and over.
+        // Purely a readability nicety — feel free to remove if you don't like the style.
         public static AuthResult Fail(string error) => new() { Succeeded = false, ErrorMessage = error };
 
-        public static AuthResult Success(string token, string userName, string email) => new()
+        public static AuthResult Success(string token, string refreshToken, string userName, string email) => new()
         {
             Succeeded = true,
             Token = token,
+            RefreshToken = refreshToken,
             UserName = userName,
             Email = email
         };

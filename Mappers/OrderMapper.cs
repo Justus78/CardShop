@@ -33,22 +33,5 @@ namespace CardShop.Mappers
                 }).ToList()
             };
         }
-
-        public static Order ToOrder(CreateOrderDto dto, string userId)
-        {
-            return new Order
-            {
-                UserId = userId,
-                CreatedDate = DateTime.UtcNow,
-                Status = OrderStatus.Paid, // default, can be updated later
-                PaymentProvider = dto.PaymentProvider,
-                PaymentIntentId = dto.PaymentIntentId,
-                OrderItems = dto.Items.Select(i => new OrderItem
-                {
-                    ProductId = i.ProductId,
-                    Quantity = i.Quantity,
-                }).ToList()
-            };
-        }
     }
 }

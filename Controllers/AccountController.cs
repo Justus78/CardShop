@@ -1,4 +1,5 @@
-﻿using api.DTOs.Account;
+﻿using api.Auth;
+using api.DTOs.Account;
 using api.Extensions;
 using api.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -22,29 +23,28 @@ namespace api.Controllers
             _config = config;
         }
 
-        // One place that defines the auth cookie's flags. Login and Logout must use
-        // IDENTICAL flags (except Expires) or the browser won't delete the cookie.
-        //
-        // SameSite comes from configuration (Auth:CookieSameSite):
-        //   "None" for local development, where the frontend (http://localhost:5173) and the
-        //          API (https://localhost:7286) count as different sites to the browser.
-        //   "Lax"  for production, with the frontend and API on the same site (for example
-        //          yourdomain.com and api.yourdomain.com). Lax stops the browser sending the
-        //          cookie on cross-site POSTs, which closes the CSRF hole that None leaves open.
-        // A missing or unrecognized value falls back to Lax, the safer choice.
-        private CookieOptions BuildAuthCookieOptions(DateTimeOffset? expires = null)
+        // Cookie flags (HttpOnly, Secure, SameSite from Auth:CookieSameSite, Path) are defined
+        // in one place: AuthSession.BuildCookieOptions.
+        // Both cookies are set together, here, so login and refresh can't drift apart.
+        private void SetAuthCookies(string accessToken, string refreshToken)
         {
-            var sameSite = Enum.TryParse<SameSiteMode>(_config["Auth:CookieSameSite"], ignoreCase: true, out var parsed)
-                ? parsed
-                : SameSiteMode.Lax;
+            var now = DateTimeOffset.UtcNow;
 
-            return new CookieOptions
-            {
-                HttpOnly = true,
-                Secure = true,
-                SameSite = sameSite,
-                Expires = expires
-            };
+            Response.Cookies.Append(AuthSession.AccessCookieName, accessToken,
+                AuthSession.BuildCookieOptions(_config, now.Add(AuthSession.GetAccessTokenLifetime(_config))));
+
+            // Path-restricted: the browser only sends this cookie to /api/account/*.
+            Response.Cookies.Append(AuthSession.RefreshCookieName, refreshToken,
+                AuthSession.BuildCookieOptions(_config, now.Add(AuthSession.GetRefreshIdleLifetime(_config)),
+                    AuthSession.RefreshCookiePath));
+        }
+
+        // Deleting needs the same Path/flags that were used to set the cookie.
+        private void ClearAuthCookies()
+        {
+            Response.Cookies.Delete(AuthSession.AccessCookieName, AuthSession.BuildCookieOptions(_config));
+            Response.Cookies.Delete(AuthSession.RefreshCookieName,
+                AuthSession.BuildCookieOptions(_config, path: AuthSession.RefreshCookiePath));
         }
 
         [EnableRateLimiting(RateLimitingExtensions.AuthAttemptsPolicy)]
@@ -60,8 +60,7 @@ namespace api.Controllers
                 return Unauthorized(new LoginErrorDto { Error = result.ErrorMessage! });
             }
 
-            Response.Cookies.Append("access_token", result.Token!,
-                BuildAuthCookieOptions(DateTimeOffset.UtcNow.AddDays(7)));
+            SetAuthCookies(result.Token!, result.RefreshToken!);
 
             // The token is in the response body ONLY in Development, so it can be pasted
             // into Swagger's Authorize button. In production it travels only in the
@@ -102,11 +101,63 @@ namespace api.Controllers
             });
         }
 
-        [HttpPost("logout")]
-        public IActionResult Logout()
+        // Called by the frontend when an API request returns 401 (the access token has
+        // expired, which happens every 15 minutes). It reads the refresh cookie, and on
+        // success sets a NEW access cookie and a NEW refresh cookie. The frontend then
+        // repeats the request that failed. Not [Authorize]: the access token is the very
+        // thing that has expired.
+        [EnableRateLimiting(RateLimitingExtensions.RefreshPolicy)]
+        [HttpPost("refresh")]
+        public async Task<IActionResult> Refresh()
         {
-            Response.Cookies.Delete("access_token", BuildAuthCookieOptions());
+            var refreshToken = Request.Cookies[AuthSession.RefreshCookieName];
+
+            if (string.IsNullOrEmpty(refreshToken))
+            {
+                return Unauthorized(new LoginErrorDto { Error = "Not logged in." });
+            }
+
+            var result = await _userAccountService.RefreshAsync(refreshToken);
+
+            if (!result.Succeeded)
+            {
+                ClearAuthCookies(); // the session is dead; stop the browser sending it
+                return Unauthorized(new LoginErrorDto { Error = result.ErrorMessage! });
+            }
+
+            SetAuthCookies(result.Token!, result.RefreshToken!);
+
+            return Ok(new
+            {
+                token = _env.IsDevelopment() ? result.Token : null,
+                UserName = result.UserName,
+                Email = result.Email
+            });
+        }
+
+        // Logout on THIS device. Safe to call when already logged out.
+        [HttpPost("logout")]
+        public async Task<IActionResult> Logout()
+        {
+            await _userAccountService.LogoutAsync(Request.Cookies[AuthSession.RefreshCookieName]);
+            ClearAuthCookies();
             return Ok(new { message = "Logged out" });
+        }
+
+        // Logout on EVERY device, and immediately invalidates access tokens too. Use for
+        // "I think my account was compromised" and after a password change.
+        [Authorize]
+        [HttpPost("logout-all")]
+        public async Task<IActionResult> LogoutAll()
+        {
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (userId != null)
+            {
+                await _userAccountService.LogoutEverywhereAsync(userId);
+            }
+
+            ClearAuthCookies();
+            return Ok(new { message = "Logged out on all devices" });
         }
 
         [Authorize]

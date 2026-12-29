@@ -20,6 +20,7 @@ namespace api.Services
     {
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly ITokenService _tokenService;
+        private readonly IRefreshTokenService _refreshTokenService;
         private readonly IEmailService _emailService;
         private readonly IConfiguration _config;
         private readonly ILogger<UserAccountService> _logger;
@@ -29,12 +30,14 @@ namespace api.Services
         public UserAccountService(
             UserManager<ApplicationUser> userManager,
             ITokenService tokenService,
+            IRefreshTokenService refreshTokenService,
             IEmailService emailService,
             IConfiguration config,
             ILogger<UserAccountService> logger)
         {
             _userManager = userManager;
             _tokenService = tokenService;
+            _refreshTokenService = refreshTokenService;
             _emailService = emailService;
             _config = config;
             _logger = logger;
@@ -86,9 +89,38 @@ namespace api.Services
             }
 
             var token = await _tokenService.CreateToken(user);
+            var refreshToken = await _refreshTokenService.IssueAsync(user);
 
             _logger.LogInformation("User {UserId} logged in.", user.Id);
-            return AuthResult.Success(token.ToString(), user.UserName!, user.Email!);
+            return AuthResult.Success(token, refreshToken, user.UserName!, user.Email!);
+        }
+
+        public Task<AuthResult> RefreshAsync(string refreshToken) =>
+            _refreshTokenService.RotateAsync(refreshToken);
+
+        // This device only: the refresh token's whole family is revoked, so the browser can
+        // no longer get new access tokens. (An access token already issued stays valid for
+        // its remaining few minutes; "log out everywhere" below kills it immediately too.)
+        public async Task LogoutAsync(string? refreshToken)
+        {
+            if (!string.IsNullOrEmpty(refreshToken))
+            {
+                await _refreshTokenService.RevokeFamilyAsync(refreshToken);
+            }
+        }
+
+        // Changing the SecurityStamp invalidates every ACCESS token issued before now (each
+        // carries the stamp and the API compares it on every request), and every refresh
+        // token is revoked, so nothing can renew a session. Password resets and role
+        // changes change the stamp automatically inside Identity.
+        public async Task LogoutEverywhereAsync(string userId)
+        {
+            var user = await _userManager.FindByIdAsync(userId);
+            if (user == null) return;
+
+            await _userManager.UpdateSecurityStampAsync(user);
+            await _refreshTokenService.RevokeAllForUserAsync(userId);
+            _logger.LogInformation("All sessions revoked for user {UserId}.", userId);
         }
 
         public async Task<RegisterResult> RegisterAsync(string username, string email, string password)
