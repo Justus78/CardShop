@@ -129,6 +129,14 @@ namespace api.Services
 
         public async Task<RegisterResult> RegisterAsync(string username, string email, string password)
         {
+            // If this email address or username belongs to an account that was NEVER
+            // verified (a typo'd address, an email that failed to send, someone who never
+            // clicked the link), that account is removed so the name and address are free
+            // again. A VERIFIED account is never touched. This is safe because the new
+            // account must still prove it owns the email by clicking the link.
+            await ReleaseUnverifiedAccountAsync(await _userManager.FindByEmailAsync(email));
+            await ReleaseUnverifiedAccountAsync(await _userManager.FindByNameAsync(username));
+
             var appUser = new ApplicationUser
             {
                 UserName = username,
@@ -178,6 +186,38 @@ namespace api.Services
             }
 
             return RegisterResult.Success(appUser.UserName!, appUser.Email!, emailSent);
+        }
+
+        // Deletes an account only if it has never verified its email and is not an admin.
+        // An unverified account cannot log in, so it cannot have a cart, orders, or active
+        // sessions. If the database refuses the delete anyway (for example an unexpected
+        // order), it is left alone and the caller gets the normal "already taken" error.
+        private async Task ReleaseUnverifiedAccountAsync(ApplicationUser? existing)
+        {
+            if (existing == null) return;
+            if (await _userManager.IsEmailConfirmedAsync(existing)) return;
+            if (await _userManager.IsInRoleAsync(existing, "Admin")) return;
+
+            try
+            {
+                var result = await _userManager.DeleteAsync(existing);
+
+                if (result.Succeeded)
+                {
+                    _logger.LogInformation(
+                        "Removed unverified account {UserId} so its email or username could be registered again.",
+                        existing.Id);
+                }
+                else
+                {
+                    _logger.LogWarning("Could not remove unverified account {UserId}: {Errors}",
+                        existing.Id, string.Join("; ", result.Errors.Select(e => e.Description)));
+                }
+            }
+            catch (DbUpdateException ex)
+            {
+                _logger.LogWarning(ex, "Could not remove unverified account {UserId}; leaving it in place.", existing.Id);
+            }
         }
 
         public async Task<AuthStatusResult?> GetAuthStatusAsync(string email)
