@@ -93,9 +93,14 @@ namespace api.Controllers
                 return BadRequest(result.Errors);
             }
 
+            // The account exists either way. EmailSent tells the frontend whether to say
+            // "check your email" or to show a "resend verification email" button.
             return Ok(new
             {
-                Message = "Registration successful! Please check your email to verify your account.",
+                Message = result.EmailSent
+                    ? "Registration successful! Please check your email to verify your account."
+                    : "Your account was created, but we couldn't send the verification email. Please use \"resend verification email\" in a few minutes.",
+                result.EmailSent,
                 result.UserName,
                 result.Email
             });
@@ -172,15 +177,20 @@ namespace api.Controllers
             return Ok(status);
         }
 
+        // Replaces send-verification/{userId}, which took a user id (guessable, and anyone
+        // could trigger emails to anyone). This takes the email address and ALWAYS answers
+        // the same way, whether or not the address has an account, is already verified, or
+        // was emailed a moment ago, so it can't be used to find out who is registered.
         [EnableRateLimiting(RateLimitingExtensions.EmailSendingPolicy)]
-        [HttpPost("send-verification/{userId}")]
-        public async Task<IActionResult> SendVerificationEmail(string userId)
+        [HttpPost("resend-verification")]
+        public async Task<IActionResult> ResendVerification([FromBody] ResendVerificationDto dto)
         {
-            var success = await _userAccountService.SendEmailVerificationAsync(userId);
-            if (!success)
-                return BadRequest(new { message = "Unable to send verification email." });
+            await _userAccountService.ResendVerificationAsync(dto.Email);
 
-            return Ok(new { message = "Verification email sent." });
+            return Ok(new
+            {
+                message = "If that address has an account that isn't verified yet, a new verification email is on its way."
+            });
         }
 
         [EnableRateLimiting(RateLimitingExtensions.AuthAttemptsPolicy)]

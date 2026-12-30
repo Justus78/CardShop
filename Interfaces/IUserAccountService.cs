@@ -25,7 +25,10 @@ namespace api.Interfaces
         Task LogoutEverywhereAsync(string userId);
 
         // ── Already existed, unchanged — shown here so the interface is complete ──
-        Task<bool> SendEmailVerificationAsync(string userId);
+        // Sends a new verification email to this ADDRESS (not a user id, which an attacker
+        // could enumerate). Returns nothing on purpose: the caller must not be able to tell
+        // whether the address has an account, is already verified, or is on cooldown.
+        Task ResendVerificationAsync(string email);
         Task<bool> VerifyEmailAsync(string userId, string token);
         Task<bool> SendPasswordResetLinkAsync(string email);
         Task<bool> ResetPasswordAsync(string email, string token, string newPassword);

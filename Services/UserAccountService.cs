@@ -4,6 +4,7 @@ using CardShop.Models;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using System.Text;
 
 namespace api.Services
@@ -23,6 +24,7 @@ namespace api.Services
         private readonly IRefreshTokenService _refreshTokenService;
         private readonly IEmailService _emailService;
         private readonly IConfiguration _config;
+        private readonly IMemoryCache _cache;
         private readonly ILogger<UserAccountService> _logger;
 
         // SignInManager was removed: LoginAsync now uses UserManager directly (see the
@@ -33,6 +35,7 @@ namespace api.Services
             IRefreshTokenService refreshTokenService,
             IEmailService emailService,
             IConfiguration config,
+            IMemoryCache cache,
             ILogger<UserAccountService> logger)
         {
             _userManager = userManager;
@@ -40,6 +43,7 @@ namespace api.Services
             _refreshTokenService = refreshTokenService;
             _emailService = emailService;
             _config = config;
+            _cache = cache;
             _logger = logger;
         }
 
@@ -153,27 +157,27 @@ namespace api.Services
                 return RegisterResult.Fail(errors);
             }
 
-            var emailToken = await _userManager.GenerateEmailConfirmationTokenAsync(appUser);
-            var encodedEmailToken = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(emailToken));
+            // The account exists from here on. A failing email provider must NOT turn this
+            // into an error: before, the user got a 500, but their username and email were
+            // already taken and they could never log in (unverified) or register again.
+            // Now registration succeeds, the failure is logged, and the response tells the
+            // frontend the email did not go out so it can offer "resend".
+            var emailSent = true;
+            try
+            {
+                await SendVerificationEmailAsync(appUser);
+                _logger.LogInformation("User {UserId} registered; verification email sent.", appUser.Id);
+            }
+            catch (Exception)
+            {
+                // SendLoggedEmailAsync has already logged the details at Error level.
+                emailSent = false;
+                _logger.LogWarning(
+                    "User {UserId} registered, but the verification email could not be sent. They can use resend-verification.",
+                    appUser.Id);
+            }
 
-            var frontendBaseUrl = _config["Frontend:BaseUrl"];
-            var confirmationLink = $"{frontendBaseUrl}/verify-email?userId={appUser.Id}&token={encodedEmailToken}";
-
-            await SendLoggedEmailAsync(
-                appUser.Id,
-                "registration verification",
-                appUser.Email!,
-                "Verify your email - The Bearded Troll",
-                $@"
-                <h2>Welcome to The Bearded Troll!</h2>
-                <p>Thanks for signing up! Please click below to verify your email address.</p>
-                <a href='{confirmationLink}' 
-                   style='display:inline-block;padding:10px 20px;background-color:#4f46e5;color:#fff;text-decoration:none;border-radius:6px;'>
-                   Verify Email
-                </a>");
-
-            _logger.LogInformation("User {UserId} registered; verification email sent.", appUser.Id);
-            return RegisterResult.Success(appUser.UserName!, appUser.Email!);
+            return RegisterResult.Success(appUser.UserName!, appUser.Email!, emailSent);
         }
 
         public async Task<AuthStatusResult?> GetAuthStatusAsync(string email)
@@ -198,30 +202,74 @@ namespace api.Services
             };
         }
 
-        public async Task<bool> SendEmailVerificationAsync(string userId)
+        // How long a user must wait between verification emails. Stops one person from
+        // flooding someone's inbox even from many different IP addresses (the per-IP rate
+        // limit alone can't prevent that). Held in memory, so it resets on app restart,
+        // which is acceptable for this purpose.
+        private static readonly TimeSpan ResendCooldown = TimeSpan.FromMinutes(1);
+
+        public async Task ResendVerificationAsync(string email)
         {
-            var user = await _userManager.FindByIdAsync(userId);
+            var user = await _userManager.FindByEmailAsync(email);
+
+            // Every early return is silent on purpose, so the response can't be used to
+            // discover which email addresses have accounts.
             if (user == null)
             {
-                _logger.LogInformation("Verification email requested for unknown user id {UserId}.", userId);
-                return false;
+                _logger.LogInformation("Verification resend requested for an email address with no account.");
+                return;
             }
 
+            if (await _userManager.IsEmailConfirmedAsync(user))
+            {
+                _logger.LogInformation("Verification resend requested for already verified user {UserId}.", user.Id);
+                return;
+            }
+
+            var cooldownKey = $"resend-verification:{user.Id}";
+            if (_cache.TryGetValue(cooldownKey, out _))
+            {
+                _logger.LogInformation("Verification resend for user {UserId} skipped: cooldown active.", user.Id);
+                return;
+            }
+
+            _cache.Set(cooldownKey, true, ResendCooldown);
+
+            try
+            {
+                await SendVerificationEmailAsync(user);
+                _logger.LogInformation("Verification email re-sent to user {UserId}.", user.Id);
+            }
+            catch (Exception)
+            {
+                // Already logged by SendLoggedEmailAsync. Free the cooldown so the user can
+                // retry once the email problem is fixed, and don't reveal the failure.
+                _cache.Remove(cooldownKey);
+            }
+        }
+
+        // The ONE place the verification email is built, used by registration and resend.
+        // Throws if the email provider fails; callers decide what that means.
+        private async Task SendVerificationEmailAsync(ApplicationUser user)
+        {
             var token = await _userManager.GenerateEmailConfirmationTokenAsync(user);
             var encodedToken = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(token));
 
-            var frontendUrl = _config["Frontend:BaseUrl"] ?? "http://localhost:5173";
-            var confirmationLink = $"{frontendUrl}/verify-email?userId={user.Id}&token={encodedToken}";
+            var frontendBaseUrl = _config["Frontend:BaseUrl"] ?? "http://localhost:5173";
+            var confirmationLink = $"{frontendBaseUrl}/verify-email?userId={user.Id}&token={encodedToken}";
 
             await SendLoggedEmailAsync(
                 user.Id,
                 "verification",
                 user.Email!,
                 "Verify your email - The Bearded Troll",
-                $"<h2>Welcome to The Bearded Troll!</h2><p>Click below to verify your email:</p><a href='{confirmationLink}'>Verify Email</a>");
-
-            _logger.LogInformation("Verification email sent to user {UserId}.", user.Id);
-            return true;
+                $@"
+                <h2>Welcome to The Bearded Troll!</h2>
+                <p>Please click below to verify your email address.</p>
+                <a href='{confirmationLink}'
+                   style='display:inline-block;padding:10px 20px;background-color:#4f46e5;color:#fff;text-decoration:none;border-radius:6px;'>
+                   Verify Email
+                </a>");
         }
 
         public async Task<bool> VerifyEmailAsync(string userId, string token)

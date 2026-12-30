@@ -58,13 +58,18 @@
         public string? UserName { get; set; }
         public string? Email { get; set; }
 
+        // False when the account was created but the verification email could not be
+        // sent. The account still exists, and the user can ask for another email.
+        public bool EmailSent { get; set; }
+
         public static RegisterResult Fail(IEnumerable<string> errors) => new() { Succeeded = false, Errors = errors };
 
-        public static RegisterResult Success(string userName, string email) => new()
+        public static RegisterResult Success(string userName, string email, bool emailSent) => new()
         {
             Succeeded = true,
             UserName = userName,
-            Email = email
+            Email = email,
+            EmailSent = emailSent
         };
     }
 
