@@ -287,6 +287,8 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
+ProductionConfigCheck.Validate(app.Configuration, app.Environment, app.Logger);
+
 // Creates the first admin account if none exists (see AdminSeeder). Safe on every start.
 await AdminSeeder.SeedAsync(app.Services);
 
